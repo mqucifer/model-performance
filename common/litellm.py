@@ -67,14 +67,17 @@ class Sender:
         self.calls += 1
         if self.ticking():
             self.tick_calls += 1
-        response = self._client.post("/chat/completions", json=body)
+        answered = False
+        try:
+            with self._client.stream("POST", "/chat/completions", json=body) as response:
+                answered = True
+                response.read()
+        except httpx.TransportError as exc:
+            if isinstance(exc, httpx.TimeoutException) or answered:
+                raise
+            raise no_response(f"Connection error: {type(exc).__name__}") from exc
         if response.status_code >= 400:
-            # The status only: a body can echo the request, and this text reaches the record.
-            raise httpx.HTTPStatusError(
-                f"LiteLLM answered {response.status_code}",
-                request=response.request,
-                response=response,
-            )
+            raise failed(response)
         # Which deployment served it, as LiteLLM's headers name it: kept beside the
         # response, which stays as the proxy sent it (`cad_eval/session.py` reads it).
         self.served = {
@@ -109,6 +112,35 @@ class Sender:
 
     def close(self) -> None:
         self._client.close()
+
+
+def failed(response: httpx.Response) -> Exception:
+    """A failed call, as crew's own client reads it, so crew's session retries what it would.
+
+    crew asks again only on its own errors (`crew_org.calls._sent`, `_answered`): a tool
+    call the model wrote broken, which the model server fails as a 500, twice more at once
+    (crew#1057); a call that never reached the model, once after a pause (crew#1020). Any
+    other failure is the status only: a body can echo the request, and this text reaches
+    the record. A broken call's text is crew's cut of the server's message, as crew keeps it.
+    """
+    from crew_org.calls import _malformed  # noqa: PLC0415
+    from crew_org.llm import malformed_tool_call  # noqa: PLC0415
+
+    status = response.status_code
+    if status >= 500 and malformed_tool_call(response.text):
+        return _malformed(status, response.text)
+    if status >= 500 and "Connection error" in response.text:
+        return no_response(f"LiteLLM answered {status}: Connection error")
+    return httpx.HTTPStatusError(
+        f"LiteLLM answered {status}", request=response.request, response=response
+    )
+
+
+def no_response(said: str) -> Exception:
+    """crew's error for a call that never got a response, which crew asks once more."""
+    from crew_org.calls import NoResponse  # noqa: PLC0415
+
+    return NoResponse(said)
 
 
 def builders_key(settings: Settings) -> str:

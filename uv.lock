@@ -127,7 +127,7 @@ wheels = [
 [[package]]
 name = "crew-org"
 version = "0.1.0"
-source = { git = "https://github.com/mqucifer/crew?rev=099879fe31216b5c3b1b4fb7d8db0c00208d6496#099879fe31216b5c3b1b4fb7d8db0c00208d6496" }
+source = { git = "https://github.com/mqucifer/crew?rev=85492691814ee934e5e2abde2df53ec6e9bdbcef#85492691814ee934e5e2abde2df53ec6e9bdbcef" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
@@ -324,7 +324,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "crew-org", git = "https://github.com/mqucifer/crew?rev=099879fe31216b5c3b1b4fb7d8db0c00208d6496" },
+    { name = "crew-org", git = "https://github.com/mqucifer/crew?rev=85492691814ee934e5e2abde2df53ec6e9bdbcef" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.20" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },

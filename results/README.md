@@ -153,7 +153,7 @@ load:
 | `tool_calls`, `malformed_tool_calls` | tool calls, and those the session refused under its argument rule: not a JSON object, no such tool, or an unknown or missing argument |
 | `model_s`, `wall_s` | seconds waiting on the model, and the run's whole time |
 | `*_tokens` | the session's token counts, as LiteLLM reports them |
-| `edits_applied`, `test_runs`, `compactions`, `troubles`, `start_chars` | what the session did, by crew's counts |
+| `edits_applied`, `test_runs`, `compactions`, `troubles`, `start_chars` | what the session did, by crew's counts. From crew `85492691` (mqucifer/model-performance#45), `troubles` also counts each try the model server failed as a broken tool call, which crew asks again up to twice (crew#1057); `calls` counts the call once, and the call cap counts every try. Rows at crew `099879fe` ended such a call as `interrupted` with `call_failed` |
 | `record_authored` | the session read the case's authored record, not the base's own |
 | `inputs_manifest`, `input_delivery_history`, `input_design_system_css` | what the run's fetched inputs were: the captured copies' manifest's sha256, and each input's (`benchmark/README.md`, "Inputs"); null for a case with none, and absent from rows before 2026-10-26 |
 | `max_call_reasoning_tokens` | one call's most reasoning tokens, in an arm's run; null in the baseline's |

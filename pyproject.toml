@@ -8,7 +8,7 @@ requires-python = ">=3.12,<3.13"
 
 dependencies = [
     # Pinned to a commit (mqucifer/project-print ADR 0004). Moving it is a deliberate change.
-    "crew-org @ git+https://github.com/mqucifer/crew@099879fe31216b5c3b1b4fb7d8db0c00208d6496",
+    "crew-org @ git+https://github.com/mqucifer/crew@85492691814ee934e5e2abde2df53ec6e9bdbcef",
     "httpx>=0.27",
     # The role-fit replay checks each answer against its request's own JSON schema.
     "jsonschema>=4.20",
