@@ -55,6 +55,109 @@ def test_a_refusal_says_its_status_and_not_its_body(tmp_path: Path) -> None:
     assert "prompt" not in str(raised.value)
 
 
+def litellm_500(said: str) -> str:
+    """LiteLLM's 500 passing on SGLang's failure, as crew's own test has it (crew#1057)."""
+    message = (
+        f"litellm.InternalServerError: InternalServerError: OpenAIException - {said}. "
+        "Received Model Group=crew-code-think\nAvailable Model Group Fallbacks=None"
+    )
+    return json.dumps({"error": {"message": message, "type": None, "param": None, "code": "500"}})
+
+
+BROKEN = litellm_500("Malformed Qwen4 tool call: text outside a parameter")
+TOOL_CALL = {
+    "choices": [
+        {
+            "message": {"content": "", "tool_calls": [{"id": "c1", "type": "function"}]},
+            "finish_reason": "tool_calls",
+        }
+    ]
+}
+
+
+def answering(tmp_path: Path, *answers: httpx.Response) -> tuple[Sender, list[httpx.Request]]:
+    """A sender whose proxy gives these answers, in order."""
+    seen: list[httpx.Request] = []
+    left = list(answers)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return left.pop(0)
+
+    send = Sender(
+        load(home=tmp_path), "k", transport=httpx.MockTransport(answer), tick=lambda: False
+    )
+    return send, seen
+
+
+def test_a_broken_tool_call_is_crews_bad_reply_in_sglangs_words(tmp_path: Path) -> None:
+    from crew_org.calls import MalformedToolCall
+    from crew_org.llm import backend_down
+
+    send, _ = answering(tmp_path, httpx.Response(500, text=BROKEN))
+    with pytest.raises(MalformedToolCall) as raised:
+        send({"model": "m"})
+    assert str(raised.value) == "500: Malformed Qwen4 tool call: text outside a parameter."
+    assert not backend_down(raised.value)
+
+
+def test_crews_session_call_asks_again_after_a_broken_tool_call(tmp_path: Path) -> None:
+    """The replay's sender lets crew's own retry run, as it does in a tick (crew#1058)."""
+    from crew_org.calls import converse
+
+    send, seen = answering(
+        tmp_path, httpx.Response(500, text=BROKEN), httpx.Response(200, json=TOOL_CALL)
+    )
+    answered = converse("developer", [{"role": "system", "content": "s"}], [], send=send)
+    assert answered.finish_reason == "tool_calls"
+    assert answered.malformed == ("500: Malformed Qwen4 tool call: text outside a parameter.",)
+    assert len(seen) == 2 and send.calls == 2
+
+
+def test_a_broken_tool_call_past_crews_retries_stands(tmp_path: Path) -> None:
+    from crew_org.calls import MALFORMED_RETRIES, MalformedToolCall, converse
+
+    tries = MALFORMED_RETRIES + 1
+    send, seen = answering(tmp_path, *(httpx.Response(500, text=BROKEN) for _ in range(tries)))
+    with pytest.raises(MalformedToolCall) as raised:
+        converse("developer", [{"role": "system", "content": "s"}], [], send=send)
+    assert len(raised.value.tries) == tries and len(seen) == tries
+
+
+def test_a_call_that_never_reached_the_model_is_crews_no_response(tmp_path: Path) -> None:
+    from crew_org.calls import NoResponse
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    send = Sender(
+        load(home=tmp_path), "k", transport=httpx.MockTransport(refuse), tick=lambda: False
+    )
+    with pytest.raises(NoResponse):
+        send({"model": "m"})
+    proxy_said = json.dumps({"error": {"message": "Connection error. the prompt"}})
+    send, _ = answering(tmp_path, httpx.Response(500, text=proxy_said))
+    with pytest.raises(NoResponse) as raised:
+        send({"model": "m"})
+    assert "prompt" not in str(raised.value)
+
+
+def test_a_timeout_is_not_asked_again(tmp_path: Path) -> None:
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    send = Sender(load(home=tmp_path), "k", transport=httpx.MockTransport(slow), tick=lambda: False)
+    with pytest.raises(httpx.ReadTimeout):
+        send({"model": "m"})
+
+
+def test_any_other_5xx_says_its_status_and_not_its_body(tmp_path: Path) -> None:
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        sender(tmp_path, [], status=500)({"model": "m"})
+    assert "500" in str(raised.value)
+    assert "prompt" not in str(raised.value)
+
+
 def test_lists_says_whether_the_proxy_knows_an_alias(tmp_path: Path) -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "http://localhost:4000/models"
