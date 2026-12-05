@@ -1,0 +1,21 @@
+# A test fixture, not the Spark's launch: the shape of infra's record of the
+# baseline, Qwen4-35B-A3B (compose/spark/qwen4/compose.yaml, mqucifer/infra#92).
+# It takes no swap variable: the swap never starts a candidate from it, only
+# brings it back. Its comments quote a flag, as infra's do:
+#   --served-model-name qwen3.8-27b-sglang   the trial's, not this launch's
+name: spark-qwen4
+
+services:
+  sglang:
+    image: lmsysorg/sglang:qwen4@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    container_name: qwen4-35b-a3b
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ${HOME}/Qwen3.8-27B-SGLang-DGX-Spark/.cache/huggingface:/root/.cache/huggingface
+    command: >-
+      python3 -m sglang.launch_server
+      --model-path RadixArk/Qwen4-35B-A3B-NVFP4
+      --served-model-name qwen4-35b-a3b
+      --host 0.0.0.0
+      --port 8888

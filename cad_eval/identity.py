@@ -55,10 +55,13 @@ def serving_from(text: str) -> dict[str, str | None]:
 
     The record is prose in YAML; each value is taken only where it's stated in the
     words infra uses ("image <tag>, pinned by digest <digest>", "the model, <name>").
+    A note in brackets may follow the tag: "image lmsysorg/sglang:qwen4 (SGLang's Qwen4
+    day-0 build 6df5d32), pinned by digest", as mqucifer/infra#92 records Qwen4. The
+    first of each is production's; the 27B's, the fallback since then, comes after it.
     infra abbreviates a digest with "…"; a row's names are ASCII, so it's kept as "...".
     """
     text = text.replace("…", "...")
-    image = re.search(r"\bimage (\S+?),", text)
+    image = re.search(r"\bimage (\S+?)(?: \([^)]*\))?,", text)
     digest = re.search(r"pinned by digest (sha256:\S+?),", text)
     model = re.search(r"the model, (\S+)", text)
     port = re.search(r"\bapi: (\d+)", text)

@@ -6,16 +6,23 @@ from pathlib import Path
 
 import pytest
 
-from swap.config import Config, Engine, load
+from swap.config import Baseline, Config, Engine, load
 
 FIXTURES = Path(__file__).parent / "fixtures"
+BASELINE = "qwen4-35b-a3b"
 
 
 @dataclass
 class FakeRunner:
-    """Records each step. Results are scripted; by default every step succeeds."""
+    """Records each step. Results are scripted; by default every step succeeds.
+
+    By default the baseline runs alone on the Spark and holds the port.
+    """
 
     ticks: bool = False
+    running: set[str] = field(default_factory=lambda: {BASELINE})  # what `docker ps` lists
+    holder: int = 0  # the port check's exit: 0 the baseline holds it, 3 nothing, 4 another
+    ps_fails: bool = False
     remote_fails: set[str] = field(default_factory=set)  # a substring of the commands that fail
     answers_after: dict[str, int] = field(default_factory=dict)  # alias -> failed polls first
     never_answers: set[str] = field(default_factory=set)
@@ -37,6 +44,10 @@ class FakeRunner:
         return self.ticks
 
     def remote(self, command: str, stdin: bytes | None = None) -> int:
+        if command.startswith("docker exec"):
+            words = command.split()
+            self.steps.append(f"holds? {words[2]} :{words[-1]}")
+            return self.holder
         if "docker inspect" in command:
             container = command.split()[-4]
             self.steps.append(f"running? {container}")
@@ -54,6 +65,9 @@ class FakeRunner:
         return 1 if any(part in command for part in self.remote_fails) else 0
 
     def remote_output(self, command: str) -> tuple[int, str]:
+        if command == "docker ps --format '{{.Names}}'":
+            self.steps.append("ps?")
+            return (1, "") if self.ps_fails else (0, "\n".join(sorted(self.running)) + "\n")
         self.steps.append(f"ssh-out {command}")
         if "docker logs" in command:
             return 0, self.logs
@@ -89,13 +103,14 @@ class FakeRunner:
 
 @pytest.fixture
 def config() -> Config:
-    """The real config.toml, with each engine's launch read from the fixtures."""
+    """The real config.toml, with each launch read from the fixtures."""
     real = load()
     engines = {
         name: replace(engine, compose=Path(f"{name}.yaml")) for name, engine in real.engines.items()
     }
-    return replace(real, infra_dir=FIXTURES, engines=engines)
+    baseline = replace(real.baseline, compose=Path("qwen4.yaml"))
+    return replace(real, infra_dir=FIXTURES, engines=engines, baseline=baseline)
 
 
-def launch(config: Config, engine: Engine) -> str:
-    return config.launch_path(engine).read_text()
+def launch(config: Config, launch: Engine | Baseline) -> str:
+    return config.launch_path(launch).read_text()

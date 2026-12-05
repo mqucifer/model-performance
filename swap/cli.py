@@ -1,6 +1,6 @@
 """`swap <model> [--hold] [--dry-run] -- <command>`: run a command with another model on the Spark.
 
-`swap --restore` brings the 27B back after a hold.
+`swap --restore` brings the baseline back after a hold.
 """
 
 from __future__ import annotations
@@ -33,9 +33,9 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
             "       swap --restore [--dry-run] [options]"
         ),
         description=(
-            "Stop the Spark's 27B, serve MODEL on ENGINE from infra's recorded launch, "
-            "run COMMAND, and bring the 27B back. Every check goes through LiteLLM "
-            "on :4000."
+            "Stop the Spark's baseline model, serve MODEL on ENGINE from infra's recorded "
+            "launch, run COMMAND, and bring the baseline back. Every health check goes "
+            "through LiteLLM on :4000."
         ),
     )
     parser.add_argument(
@@ -55,7 +55,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--restore",
         action="store_true",
-        help="bring the 27B back after a hold: no MODEL, no COMMAND",
+        help="bring the baseline back after a hold: no MODEL, no COMMAND",
     )
     parser.add_argument("--dry-run", action="store_true", help="print every step, change nothing")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -121,17 +121,22 @@ def runner_for(args: argparse.Namespace, config: Config, launches: dict[str, Pat
     return RealRunner(config, hosts, key)
 
 
+def baseline_launch(config: Config) -> str | None:
+    """infra's launch for the baseline, or None when it isn't there."""
+    path = config.launch_path(config.baseline)
+    if not path.is_file():
+        say(f"swap: refused: infra's baseline launch isn't at {path} (mqucifer/infra#92)")
+        return None
+    return path.read_text(encoding="utf-8")
+
+
 def restore(args: argparse.Namespace, config: Config) -> int:
-    """`swap --restore`: the 27B's launch from infra is needed only when the restore uses it."""
+    """`swap --restore`: the baseline that infra's launch and config.toml both name."""
     baseline = config.baseline
-    path = config.launch_path(baseline)
-    baseline_text = ""
-    if config.restore == "compose":
-        if not path.is_file():
-            say(f"swap: refused: infra's {baseline.name} launch isn't at {path}")
-            return core.REFUSED
-        baseline_text = path.read_text(encoding="utf-8")
-    say(f"swap: restore the 27B on {baseline.name} ({config.restore})")
+    baseline_text = baseline_launch(config)
+    if baseline_text is None:
+        return core.REFUSED
+    say(f"swap: restore the baseline, {baseline.container} ({config.restore})")
     try:
         runner = runner_for(args, config, {baseline_text: baseline.compose})
     except LookupError as error:
@@ -154,17 +159,17 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         say(f"swap: refused: {error}")
         return core.REFUSED
-    texts = []
-    for each in (engine, config.baseline):
-        path = config.launch_path(each)
-        if not path.is_file():
-            say(
-                f"swap: refused: infra's {each.name} launch isn't at {path}"
-                " (recorded by mqucifer/infra#40)"
-            )
-            return core.REFUSED
-        texts.append(path.read_text(encoding="utf-8"))
-    launch_text, baseline_text = texts
+    path = config.launch_path(engine)
+    if not path.is_file():
+        say(
+            f"swap: refused: infra's {engine.name} launch isn't at {path}"
+            " (recorded by mqucifer/infra#40)"
+        )
+        return core.REFUSED
+    launch_text = path.read_text(encoding="utf-8")
+    baseline_text = baseline_launch(config)
+    if baseline_text is None:
+        return core.REFUSED
     say(f"swap: {args.model} on {engine.name}, launch from infra {infra_commit(config.infra_dir)}")
 
     launches = {launch_text: engine.compose, baseline_text: config.baseline.compose}

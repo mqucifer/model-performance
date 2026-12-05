@@ -11,12 +11,34 @@ addr_key = "SPARK_ADDR"
 # A checkout of mqucifer/infra. The candidate starts from its recorded launch.
 dir = "~/Documents/git/infra"
 
-# The engines the Spark can serve with, each from its launch recorded in infra
-# (mqucifer/infra#40). Each serves an OpenAI-compatible API on the 27B's port,
-# so LiteLLM's SGLANG_BASE_URL never changes. `variables` are the ones its
-# launch takes, so a candidate differs only in its model; `seed` says whether
-# every request needs one. TensorFold isn't deterministic without one: since
-# 1.1.4 an unseeded sampled request draws a fresh seed.
+# The baseline: production's model on the Spark, which a swap stops and always
+# brings back. Qwen4-35B-A3B since mqucifer/infra#92 (the Sponsor, 2026-12-04),
+# with Qwen3.8-27B (`qwen3.8-27b-sglang`) kept stopped as the fallback. The
+# names are infra's: its launch (compose/spark/qwen4/compose.yaml) names the
+# container `qwen4-35b-a3b` and serves it as `qwen4-35b-a3b`, and the preflight
+# refuses unless it still does (inventory/services/sglang.yaml).
+[baseline]
+compose = "compose/spark/qwen4/compose.yaml"
+container = "qwen4-35b-a3b"
+served_name = "qwen4-35b-a3b"
+# SGLang: its checks need no seed.
+seed = false
+# How the baseline comes back: "container" (`docker start` the stopped
+# container, by the name the swap checked and stopped) or "compose" (remove the
+# stopped container, then infra's launch above, as recorded). The Sponsor chose
+# "container", 2026-10-25 (mqucifer/infra#40), and infra's runbook starts a
+# stopped Qwen4 the same way (runbooks/sglang.md, mqucifer/infra#92).
+restore = "container"
+
+# The engines a candidate is served with, each from its launch recorded in
+# infra (mqucifer/infra#40). Each serves an OpenAI-compatible API on the
+# baseline's port, so LiteLLM's SGLANG_BASE_URL never changes. `variables` are
+# the ones its launch takes, so a candidate differs only in its model; `seed`
+# says whether every request needs one. TensorFold isn't deterministic without
+# one: since 1.1.4 an unseeded sampled request draws a fresh seed.
+#
+# sglang's launch is the 27B's own record (`qwen3.8-27b-sglang` by default), so
+# a candidate on it runs the 27B's image and flags with only its model changed.
 [engines.sglang]
 compose = "compose/spark/sglang/compose.yaml"
 variables = ["MODEL_PATH", "SERVED_MODEL_NAME", "SPECULATIVE_ARGS", "CONTAINER_NAME", "WEIGHTS_CACHE"]
@@ -38,30 +60,29 @@ variables = ["MODEL_PATH", "SERVED_MODEL_NAME", "CONTAINER_NAME", "WEIGHTS_CACHE
 seed = false
 
 [serving]
-# The 27B's engine. The restore always starts the 27B on it, whatever the candidate ran on.
-baseline_engine = "sglang"
-# The 27B's container, as `docker ps` names it on the Spark (inventory/services/sglang.yaml).
-baseline_container = "qwen3.8-27b-sglang"
+# The Spark's other model containers, as `docker ps` names them (infra's
+# inventory/services/sglang.yaml and sglang-image.yaml). The preflight refuses
+# while any of them, or the candidate's, runs: beside the baseline, which holds
+# 0.65 of the Spark's 121 GiB, a second model leaves less than the 10 GiB that
+# must stay free, and the infra runbook warns that can freeze the host. The 27B
+# (the fallback) and its v0.5.20 rollback, Qwen4's trial container, and the
+# image server, which infra stops before the model swaps and starts after.
+other_models = ["qwen3.8-27b-sglang", "qwen3.8-27b-sglang-v0.5.20", "qwen4-trial", "spark-image"]
 # The candidate's compose project and container, whatever its engine. It serves on the
-# same port as the 27B, so LiteLLM's SGLANG_BASE_URL never changes.
+# baseline's port, so LiteLLM's SGLANG_BASE_URL never changes.
 candidate_project = "spark-candidate"
 candidate_container = "spark-candidate"
 # The served name LiteLLM's crew-candidate alias points at (mqucifer/infra#40).
 candidate_served_name = "crew-candidate"
 # The one weights cache every model server on the Spark mounts, under the
-# Spark's home (the Sponsor's container rule, mqucifer/infra#40). Each engine's
-# launch takes it as WEIGHTS_CACHE, so a candidate's weights land nowhere else.
+# Spark's home (the Sponsor's container rule, mqucifer/infra#40). It's still
+# under the 27B's folder, and Qwen4 reads from it too (mqucifer/infra#92). Each
+# engine's launch takes it as WEIGHTS_CACHE, so a candidate's weights land
+# nowhere else.
 weights_cache = "Qwen3.8-27B-SGLang-DGX-Spark/.cache/huggingface"
-# How the 27B comes back: "start-dflash" (re-run its start script, as today),
-# "container" (`docker start` the stopped container) or "compose" (the
-# baseline engine's record with its defaults). The Sponsor chose "container",
-# 2026-10-25 (mqucifer/infra#40): infra's read found the running 27B's image and
-# memory flags come from start-dflash.sh's .env, so "start-dflash" brings back the
-# same 27B only while that .env is unchanged; "container" doesn't depend on it.
-restore = "container"
-# Run on the Spark for restore = "start-dflash". Confirmed by step 1's read of
-# the host (mqucifer/infra#40) before the first real run.
-start_dflash = "cd ~/Qwen3.8-27B-SGLang-DGX-Spark && ./start-dflash.sh"
+# Engines whose recorded image a kept container runs, so a candidate's run on
+# them never lists that image for pruning: sglang's is the 27B fallback's.
+keep_images_of = ["sglang"]
 
 [litellm]
 # Every check goes through the proxy. Anything but the Mac's :4000 is refused.
@@ -70,6 +91,6 @@ baseline_alias = "crew-local"
 candidate_alias = "crew-candidate"
 key_file = "~/.config/crew/builders.env"
 key_name = "CREW_LLM_API_KEY"
-# SGLang loads a model in minutes; a 27B with its draft and 262k context is the slowest.
+# SGLang loads a model in minutes; the 27B with its draft and 262k context was the slowest.
 ready_timeout_s = 1200
 poll_s = 20

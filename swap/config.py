@@ -8,12 +8,15 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 DEFAULT_CONFIG = Path(__file__).with_name("config.toml")
-RESTORE_MODES = ("start-dflash", "container", "compose")
+# "container" starts the stopped baseline by name; "compose" recreates it from
+# infra's launch. The 27B's start-dflash.sh is gone with the 27B as baseline
+# (mqucifer/model-performance#47): it would start the 27B, whatever was stopped.
+RESTORE_MODES = ("container", "compose")
 
 # The variables a recorded launch may take. Every engine's must take the
-# required ones, so a candidate differs from the 27B only in its model, takes
-# its own served name and container, and reads its weights from the one cache
-# (mqucifer/infra#40).
+# required ones, so a candidate differs from its launch's own model only in its
+# model, takes its own served name and container, and reads its weights from
+# the one cache (mqucifer/infra#40).
 LAUNCH_VARIABLES = (
     "MODEL_PATH",
     "SERVED_MODEL_NAME",
@@ -37,18 +40,32 @@ class Engine:
 
 
 @dataclass(frozen=True)
+class Baseline:
+    """Production's model on the Spark: what a swap stops, and brings back.
+
+    Its names are infra's: the preflight refuses unless its launch in infra
+    names this container and served name.
+    """
+
+    compose: Path
+    container: str
+    served_name: str
+    seed: bool
+
+
+@dataclass(frozen=True)
 class Config:
     addr_key: str
     infra_dir: Path
     engines: dict[str, Engine]
-    baseline_engine: str
-    baseline_container: str
+    baseline: Baseline
+    other_models: tuple[str, ...]
     candidate_project: str
     candidate_container: str
     candidate_served_name: str
     weights_cache: str
+    keep_images_of: tuple[str, ...]
     restore: str
-    start_dflash: str
     base_url: str
     baseline_alias: str
     candidate_alias: str
@@ -62,17 +79,19 @@ class Config:
             raise ConfigError(f"no engine {name!r}; known: {', '.join(sorted(self.engines))}")
         return self.engines[name]
 
-    @property
-    def baseline(self) -> Engine:
-        return self.engine(self.baseline_engine)
+    def launch_path(self, launch: Engine | Baseline) -> Path:
+        return self.infra_dir / launch.compose
 
-    def launch_path(self, engine: Engine) -> Path:
-        return self.infra_dir / engine.compose
+    @property
+    def model_containers(self) -> tuple[str, ...]:
+        """Every model container but the baseline: none may run beside it at a swap's start."""
+        return (*self.other_models, self.candidate_container)
 
 
 def load(path: Path = DEFAULT_CONFIG, infra_dir: Path | None = None) -> Config:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     spark, infra, serving, litellm = raw["spark"], raw["infra"], raw["serving"], raw["litellm"]
+    baseline = raw["baseline"]
     config = Config(
         addr_key=spark["addr_key"],
         infra_dir=(infra_dir or Path(infra["dir"])).expanduser(),
@@ -85,14 +104,19 @@ def load(path: Path = DEFAULT_CONFIG, infra_dir: Path | None = None) -> Config:
             )
             for name, engine in raw["engines"].items()
         },
-        baseline_engine=serving["baseline_engine"],
-        baseline_container=serving["baseline_container"],
+        baseline=Baseline(
+            compose=Path(baseline["compose"]),
+            container=baseline["container"],
+            served_name=baseline["served_name"],
+            seed=bool(baseline["seed"]),
+        ),
+        other_models=tuple(serving["other_models"]),
         candidate_project=serving["candidate_project"],
         candidate_container=serving["candidate_container"],
         candidate_served_name=serving["candidate_served_name"],
         weights_cache=serving["weights_cache"],
-        restore=serving["restore"],
-        start_dflash=serving["start_dflash"],
+        keep_images_of=tuple(serving["keep_images_of"]),
+        restore=baseline["restore"],
         base_url=litellm["base_url"].rstrip("/"),
         baseline_alias=litellm["baseline_alias"],
         candidate_alias=litellm["candidate_alias"],
@@ -106,7 +130,7 @@ def load(path: Path = DEFAULT_CONFIG, infra_dir: Path | None = None) -> Config:
 
 
 def check(config: Config) -> None:
-    """Refuse settings that would reach around the proxy or clash with the 27B."""
+    """Refuse settings that would reach around the proxy or clash with the baseline."""
     url = urlparse(config.base_url)
     if url.hostname not in ("localhost", "127.0.0.1") or url.port != 4000:
         raise ConfigError(
@@ -114,8 +138,11 @@ def check(config: Config) -> None:
             "every check goes through the proxy, never to the Spark's engine"
         )
     if config.restore not in RESTORE_MODES:
-        raise ConfigError(f"serving.restore must be one of {RESTORE_MODES}, not {config.restore!r}")
-    config.engine(config.baseline_engine)
+        raise ConfigError(
+            f"baseline.restore must be one of {RESTORE_MODES}, not {config.restore!r}"
+        )
+    for name in config.keep_images_of:
+        config.engine(name)
     for engine in config.engines.values():
         unknown = set(engine.variables) - set(LAUNCH_VARIABLES)
         missing = set(REQUIRED_VARIABLES) - set(engine.variables)
@@ -127,9 +154,13 @@ def check(config: Config) -> None:
     cache = Path(config.weights_cache)
     if cache.is_absolute() or ".." in cache.parts or not cache.parts:
         raise ConfigError("serving.weights_cache is a directory under the Spark's home, with no ..")
-    if config.candidate_container == config.baseline_container:
-        raise ConfigError("the candidate's container must not take the 27B's name")
+    if config.baseline.container in config.model_containers:
+        raise ConfigError(
+            "the baseline's container must not be the candidate's, or among serving.other_models"
+        )
+    if config.candidate_served_name == config.baseline.served_name:
+        raise ConfigError("the candidate's served name must differ from the baseline's")
     if config.candidate_alias == config.baseline_alias:
-        raise ConfigError("the candidate's alias must differ from the 27B's")
+        raise ConfigError("the candidate's alias must differ from the baseline's")
     if config.poll_s <= 0 or config.ready_timeout_s < config.poll_s:
         raise ConfigError("litellm.poll_s must be positive and below ready_timeout_s")

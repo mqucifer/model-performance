@@ -746,8 +746,10 @@ went to the harness, and `measure` gave a wrong answer. Each fix has its test
 - **infra's record is fetched** from mqucifer/infra's main on GitHub (`gh api`), not a
   local clone that may be stale. Each file is read at the commit just fetched. Beside
   the image, digest and model, it gives the route infra's LiteLLM config takes for
-  the alias (`serving_route`, now `qwen3.8-27b-sglang`). `serving_route_matches` says
-  whether that names the container infra records.
+  the alias (`serving_route`: `qwen4-35b-a3b`, Qwen4-35B-A3B's served name, since
+  mqucifer/infra#92; rows before it say `qwen3.8-27b-sglang`, Qwen3.8-27B's, which
+  is the fallback now). `serving_route_matches` says whether that names the container
+  infra records for production, the first `container` in its record.
 - **A change of serving** is a change of the image, digest, model or route. A new
   infra commit alone isn't one.
 
