@@ -21,6 +21,8 @@ from tests.cad_eval.fakes import FakeWorkspace
 from tests.cad_eval.test_checks import measured
 from tests.cad_eval.test_run import GOOD, Run, answer, call
 
+# infra's record of production while it was Qwen3.8-27B, served as `qwen3.8-27b-sglang`
+# in the container of that name: before mqucifer/infra#92.
 SGLANG = """name: sglang
 host: spark
 runs_as: "container qwen3.8-27b-sglang, image lmsysorg/sglang:v0.5.22-cu130, pinned by \
@@ -28,6 +30,22 @@ digest sha256:e3a4f060…eae4a1ae, on the host network and IPC, privileged"
 data:
   - "the model, RadixArk/Qwen3.8-27B-NVFP4-BF16-LMHead (its revision isn't pinned), and \
 the draft, z-lab/Qwen3.8-27B-DFlash2 (pinned to revision 50307d4c…), in the weights cache"
+"""
+
+# The same record since mqucifer/infra#92, trimmed: production is Qwen4-35B-A3B,
+# `qwen4-35b-a3b`, with the 27B named after it as the fallback.
+QWEN4 = """name: sglang
+host: spark
+runs_as: "container qwen4-35b-a3b, image lmsysorg/sglang:qwen4 (SGLang's Qwen4 day-0 build \
+6df5d32), pinned by digest sha256:a574b8c4…557eccbd, on the host network and IPC, privileged, \
+restart policy `unless-stopped`. The fallback: container qwen3.8-27b-sglang, \
+lmsysorg/sglang:v0.5.22-cu130 by digest sha256:e3a4f060…eae4a1ae, restart policy `no`"
+data:
+  - "the model, RadixArk/Qwen4-35B-A3B-NVFP4 at revision 7d83fac3c8f038eebf69d6373e332853fb5001a7"
+  - "the fallback's model, RadixArk/Qwen3.8-27B-NVFP4-BF16-LMHead (its revision isn't pinned)"
+found_by:
+  config: "read-only over SSH: `docker inspect` (env names only), `docker image inspect`, and \
+start-dflash.sh"
 """
 
 
@@ -139,6 +157,15 @@ def test_the_serving_record_is_read_from_infras_inventory() -> None:
         "serving_port": None,
         "serving_reached_by": None,
     }
+    # Since mqucifer/infra#92: Qwen4's, not the fallback 27B's, and the note after its tag
+    # isn't read as the tag (it was: the first "image <word>," was "`docker image inspect`,").
+    assert identity.serving_from(QWEN4) == {
+        "serving_image": "lmsysorg/sglang:qwen4",
+        "serving_digest": "sha256:a574b8c4...557eccbd",
+        "serving_model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+        "serving_port": None,
+        "serving_reached_by": None,
+    }
     # A record that doesn't say is none, never a guess.
     assert identity.serving_from("name: sglang\n") == {
         "serving_image": None,
@@ -187,6 +214,8 @@ def test_a_new_infra_commit_alone_isnt_a_change() -> None:
     assert identity.changed(same, {**same, "serving_route": "other"})
 
 
+# infra's LiteLLM config while crew-code-think called Qwen3.8-27B by its served name,
+# `qwen3.8-27b-sglang`: before mqucifer/infra#92.
 CONFIG = """model_list:
   - model_name: crew-code
     litellm_params:
@@ -200,19 +229,23 @@ CONFIG = """model_list:
 """
 
 
-def test_the_serving_is_fetched_from_infras_main_with_the_aliases_route() -> None:
+def fetched(record: str, config: str, asked: list[str]) -> Any:
+    """infra's main as `gh api` gives it: the commit, then each file at it."""
     import base64  # noqa: PLC0415
-
-    asked: list[str] = []
 
     def fetch(path: str) -> str:
         asked.append(path)
         if path == "commits/main":
             return json.dumps({"sha": "1d0a29b" + "0" * 33})
-        text = SGLANG if "sglang" in path else CONFIG
+        text = record if "sglang" in path else config
         return json.dumps({"content": base64.b64encode(text.encode()).decode()})
 
-    found = identity.serving("crew-code-think", fetch)
+    return fetch
+
+
+def test_the_serving_is_fetched_from_infras_main_with_the_aliases_route() -> None:
+    asked: list[str] = []
+    found = identity.serving("crew-code-think", fetched(SGLANG, CONFIG, asked))
     assert found["serving_infra_commit"] == "1d0a29b"
     assert found["serving_route"] == "qwen3.8-27b-sglang"
     assert found["serving_route_matches"] is True
@@ -220,6 +253,19 @@ def test_the_serving_is_fetched_from_infras_main_with_the_aliases_route() -> Non
     # Each file read at the commit it named, not whatever main is by then.
     assert all("ref=1d0a29b" in p for p in asked[1:])
     assert identity.route_from(CONFIG, "crew-code") == "other"
+
+
+def test_since_qwen4_the_route_matches_production_not_the_fallback() -> None:
+    """mqucifer/infra#92: the alias calls `qwen4-35b-a3b`, production's container."""
+    qwen4_config = CONFIG.replace("openai/qwen3.8-27b-sglang", "openai/qwen4-35b-a3b")
+    found = identity.serving("crew-code-think", fetched(QWEN4, qwen4_config, []))
+    assert found["serving_route"] == "qwen4-35b-a3b"
+    assert found["serving_route_matches"] is True
+    assert found["serving_image"] == "lmsysorg/sglang:qwen4"
+    # An alias left on the 27B's name, while Qwen4 is production, doesn't match.
+    stale = identity.serving("crew-code-think", fetched(QWEN4, CONFIG, []))
+    assert stale["serving_route"] == "qwen3.8-27b-sglang"
+    assert stale["serving_route_matches"] is False
 
 
 def test_a_serving_that_cant_be_fetched_is_none_not_a_local_guess() -> None:

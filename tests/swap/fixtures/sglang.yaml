@@ -1,5 +1,8 @@
-# A test fixture, not the Spark's launch: the shape infra's record takes
-# (mqucifer/infra#40), with the variables the swap sets.
+# A test fixture, not the Spark's launch: the shape infra's record of SGLang
+# takes (mqucifer/infra#40), with the variables the swap sets. Its defaults are
+# Qwen3.8-27B's, `qwen3.8-27b-sglang`: production's model until
+# mqucifer/infra#92, the fallback since, and the launch a candidate on the
+# sglang engine starts from. The baseline is qwen4.yaml's.
 name: sglang
 
 services:

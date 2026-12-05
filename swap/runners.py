@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from swap.config import Config
+from swap.core import running_containers
 
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 REMOTE_TIMEOUT_S = 600
@@ -168,6 +169,9 @@ class DryRunner:
 
     def remote_output(self, command: str) -> tuple[int, str]:
         say(f"  [dry-run] ssh ${self.config.addr_key}: {command}")
+        if command == running_containers():
+            # As if all went well: the baseline runs, alone.
+            return 0, f"{self.config.baseline.container}\n"
         return 0, "  [dry-run] (its output)"
 
     def answers(self, alias: str, seed: bool) -> bool:

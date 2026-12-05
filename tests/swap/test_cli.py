@@ -17,11 +17,11 @@ REAL_INFRA_COMMIT = cli.infra_commit
 
 @pytest.fixture
 def infra(tmp_path: Path) -> Path:
-    """An infra checkout's layout, holding each engine's fixture launch."""
-    for engine in ("sglang", "tensorfold"):
-        launch = tmp_path / f"compose/spark/{engine}/compose.yaml"
+    """An infra checkout's layout, holding each engine's fixture launch and the baseline's."""
+    for folder, fixture in (("sglang", "sglang"), ("tensorfold", "tensorfold"), ("qwen4", "qwen4")):
+        launch = tmp_path / f"compose/spark/{folder}/compose.yaml"
         launch.parent.mkdir(parents=True)
-        launch.write_text((FIXTURES / f"{engine}.yaml").read_text())
+        launch.write_text((FIXTURES / f"{fixture}.yaml").read_text())
     flashnext = tmp_path / "compose/spark/tensorfold/flashnext.yaml"
     flashnext.write_text((FIXTURES / "tensorfold-flashnext.yaml").read_text())
     return tmp_path
@@ -48,11 +48,13 @@ def test_dry_run_prints_every_step_in_order(
     err = capsys.readouterr().err
     expected = [
         "[dry-run] ssh $SPARK_ADDR: true",
+        "[dry-run] ssh $SPARK_ADDR: docker ps --format '{{.Names}}'",
+        "docker exec qwen4-35b-a3b python3 -c",
         "model=crew-local",
         "has crew-candidate",
         "config -q   < compose/spark/sglang/compose.yaml",
-        "swap 1/3: stop the 27B",
-        "docker stop qwen3.8-27b-sglang",
+        "swap 1/3: stop the baseline (qwen4-35b-a3b)",
+        "docker stop qwen4-35b-a3b",
         "swap 2/3: start Qwen/Qwen3.8-8B on sglang",
         "MODEL_PATH=Qwen/Qwen3.8-8B SERVED_MODEL_NAME=crew-candidate SPECULATIVE_ARGS=''",
         "up -d   < compose/spark/sglang/compose.yaml",
@@ -60,18 +62,19 @@ def test_dry_run_prints_every_step_in_order(
         "model=crew-candidate",
         "SWAP_SEED_REQUIRED=0 bench -x",
         "restore 1/3: remove the candidate",
-        "restore 2/3: bring the 27B back on sglang (container)",
-        "docker start qwen3.8-27b-sglang",
+        "restore 2/3: bring back the baseline, qwen4-35b-a3b (container)",
+        "docker ps --format '{{.Names}}'",
+        "docker start qwen4-35b-a3b",
         "restore 3/3: wait until crew-local answers",
         "prune once unused (nothing was deleted): weights",
-        "the 27B answers again; exiting 0",
+        "the baseline, qwen4-35b-a3b, answers again; exiting 0",
     ]
     position = 0
     for line in expected:
         found = err.find(line, position)
         assert found >= 0, f"missing, or out of order: {line}"
         position = found + len(line)
-    assert "8888" not in err
+    assert "qwen3.8-27b-sglang" not in err
 
 
 def test_dry_run_of_a_tensorfold_arm(infra: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -82,8 +85,7 @@ def test_dry_run_of_a_tensorfold_arm(infra: Path, capsys: pytest.CaptureFixture[
     assert "SPECULATIVE_ARGS" not in err
     assert "model=crew-candidate with a seed" in err
     assert "SWAP_ENGINE=tensorfold" in err and "SWAP_SEED_REQUIRED=1" in err
-    assert "restore 2/3: bring the 27B back on sglang" in err
-    assert "8888" not in err
+    assert "restore 2/3: bring back the baseline, qwen4-35b-a3b" in err
 
 
 def test_dry_run_of_flash_next(infra: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -101,7 +103,7 @@ def test_dry_run_of_flash_next(infra: Path, capsys: pytest.CaptureFixture[str]) 
         "up -d   < compose/spark/tensorfold/flashnext.yaml",
         "model=crew-candidate\n",
         "SWAP_ENGINE=tensorfold-flashnext",
-        "restore 2/3: bring the 27B back on sglang",
+        "restore 2/3: bring back the baseline, qwen4-35b-a3b",
     ]
     position = 0
     for line in expected:
@@ -111,7 +113,6 @@ def test_dry_run_of_flash_next(infra: Path, capsys: pytest.CaptureFixture[str]) 
     assert "compose/spark/tensorfold/compose.yaml" not in err
     assert "SPECULATIVE_ARGS" not in err and "with a seed" not in err
     assert "SWAP_SEED_REQUIRED=0" in err
-    assert "8888" not in err
 
 
 def test_unknown_engine_is_refused(infra: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -136,6 +137,17 @@ def test_missing_infra_record_is_refused(
     assert "sglang launch isn't at" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("restoring", [False, True])
+def test_a_missing_baseline_launch_is_refused(
+    infra: Path, capsys: pytest.CaptureFixture[str], restoring: bool
+) -> None:
+    """infra's Qwen4 launch is what the baseline's names are checked against (mqucifer/infra#92)."""
+    (infra / "compose/spark/qwen4/compose.yaml").unlink()
+    argv = ["--restore"] if restoring else ["org/m", "--", "x"]
+    assert cli.main([*argv[:1], "--dry-run", "--infra-dir", str(infra), *argv[1:]]) == core.REFUSED
+    assert "baseline launch isn't at" in capsys.readouterr().err
+
+
 def test_real_run_without_the_spark_address_is_refused(
     infra: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -153,7 +165,7 @@ def test_dry_run_with_hold_prints_the_held_path_too(
     argv = ["Qwen/Qwen3.8-8B", "--hold", "--dry-run", "--infra-dir", str(infra), "--", "bench"]
     assert cli.main(argv) == 0
     err = capsys.readouterr().err
-    restored = err.find("the 27B answers again; exiting 0")
+    restored = err.find("the baseline, qwen4-35b-a3b, answers again; exiting 0")
     held = err.find("with --hold, if the candidate doesn't start or answer, or the command fails")
     assert 0 <= restored < held
     tail = err[held:]
@@ -168,11 +180,11 @@ def test_dry_run_of_the_restore(infra: Path, capsys: pytest.CaptureFixture[str])
     expected = [
         "restore 1/3: remove the candidate",
         "docker compose -p spark-candidate down",
-        "restore 2/3: bring the 27B back on sglang (container)",
-        "docker start qwen3.8-27b-sglang",
+        "restore 2/3: bring back the baseline, qwen4-35b-a3b (container)",
+        "docker start qwen4-35b-a3b",
         "restore 3/3: wait until crew-local answers",
         "model=crew-local",
-        "the 27B answers again; exiting 0",
+        "the baseline, qwen4-35b-a3b, answers again; exiting 0",
     ]
     position = 0
     for line in expected:
@@ -182,11 +194,12 @@ def test_dry_run_of_the_restore(infra: Path, capsys: pytest.CaptureFixture[str])
 
 
 def test_restore_without_the_spark_address_is_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    infra: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     hosts = tmp_path / "hosts.env"
     hosts.write_text("# no values yet\n")
-    assert cli.main(["--restore", "--hosts", str(hosts)]) == core.REFUSED
+    argv = ["--restore", "--infra-dir", str(infra), "--hosts", str(hosts)]
+    assert cli.main(argv) == core.REFUSED
     assert "SPARK_ADDR not set" in capsys.readouterr().err
 
 

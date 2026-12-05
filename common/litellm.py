@@ -7,7 +7,8 @@ past its cap, so a run ends inside its budget: crew's session ends it as
 interrupted, the same as any failed call.
 
 It also notes, before each call, whether a `crew tick` is running: the tick
-shares the 27B, so a run's wall time and model time depend on it, and runs are
+shares the Spark's model (Qwen4-35B-A3B since mqucifer/infra#92; the 27B
+before), so a run's wall time and model time depend on it, and runs are
 compared like for like. The Spark's own queue isn't read: nothing probes SGLang
 directly, and LiteLLM's replies don't carry it.
 """
